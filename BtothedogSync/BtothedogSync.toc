@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: |cffc8a46aBtothedog|r Sync
+## Notes: Speichert Charakterdaten (Berufe, Rezepte, Gold, Taschen, Bank, Ausrüstung, Ruf, /played) für die private Charakter-Seite.
+## Author: Btothedog
+## Version: 1.0.0
+## SavedVariables: BtothedogSyncDB
+## IconTexture: Interface\Icons\INV_Misc_Bag_10
+
+BtothedogSync.lua
