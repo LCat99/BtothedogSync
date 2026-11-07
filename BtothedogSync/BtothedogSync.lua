@@ -7,7 +7,7 @@
 --  Nur lesen: keine Aktionen, keine geschützten Funktionen, keine Chat-Hooks.
 -------------------------------------------------------------------------------
 local ADDON = ...
-local VERSION = 1
+local VERSION = 2
 
 local f = CreateFrame("Frame")
 local db, me, key
@@ -34,10 +34,24 @@ end
 -------------------------------------------------------------------------------
 --  Grunddaten
 -------------------------------------------------------------------------------
+-- Forever: Charaktere tragen einen Nachnamen, UnitName liefert (Vorname, Nachname).
+-- Der Vorname ist nicht eindeutig ("Btothedog Two", "Btothedog Dev", ...).
+-- In geschützten Inhalten kann der Name ein Secret sein -> dann nil.
+local function fullName()
+  local first, surname = (UnitNameUnmodified or UnitName)("player")
+  if issecretvalue and (issecretvalue(first) or issecretvalue(surname)) then return nil end
+  if type(surname) ~= "string" or surname == "" then return first end
+  local sep = Constants and Constants.CharacterNameSeparatorConsts
+    and Constants.CharacterNameSeparatorConsts.CHARACTERNAME_SURNAME_SEPARATOR or " "
+  local tail = sep .. surname
+  if first:sub(-#tail) == tail then return first end
+  return first .. tail
+end
+
 local function scanBasics()
   local className, classFile = UnitClass("player")
   local raceName, raceFile = UnitRace("player")
-  me.name, me.realm = UnitName("player"), GetRealmName()
+  me.name, me.realm = fullName() or me.name, GetRealmName()
   me.class, me.classLocal = classFile, className
   me.race, me.raceLocal = raceFile, raceName
   me.faction = UnitFactionGroup("player")
@@ -275,7 +289,12 @@ function handlers.ADDON_LOADED(name)
 end
 
 function handlers.PLAYER_LOGIN()
-  key = UnitName("player") .. "-" .. GetRealmName()
+  -- Die GUID ist pro Charakter eindeutig und bleibt auch nach einer Umbenennung gleich.
+  key = UnitGUID("player") or ((fullName() or UnitName("player")) .. "-" .. GetRealmName())
+  -- Alte Einträge "Vorname-Realm" (bis 1.0.0) wurden von allen Charakteren gemeinsam
+  -- beschrieben und enthalten vermischte Daten -> verwerfen, nicht übernehmen.
+  local legacy = UnitName("player") .. "-" .. GetRealmName()
+  if legacy ~= key then db.chars[legacy] = nil end
   db.chars[key] = db.chars[key] or {}
   me = db.chars[key]
   scanBasics(); scanProfessionList(); scanEquipment()
