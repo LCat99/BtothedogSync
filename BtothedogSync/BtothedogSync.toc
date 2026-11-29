@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: |cffc8a46aBtothedog|r Sync
-## Notes: Speichert Charakterdaten (Berufe, Rezepte, Gold, Taschen, Bank, Ausrüstung, Ruf, /played, Talente, Werte pro Form, Zauberbuch, Attunements, Lockouts) für die private Charakter-Seite.
+## Notes: Speichert Charakterdaten (Berufe, Rezepte, Gold, Taschen, Bank, Ausrüstung, Ruf, /played, Talente, Werte pro Form, Zauberbuch, Attunements, Lockouts, AV-Matches) für die private Charakter-Seite.
 ## Author: Btothedog
-## Version: 1.2.2
+## Version: 1.3.0
 ## SavedVariables: BtothedogSyncDB
 ## IconTexture: Interface\Icons\INV_Misc_Bag_10
 

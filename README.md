@@ -6,13 +6,14 @@ Kleines World-of-Warcraft-Addon (WoW Forever, Interface 16001), das Charakterdat
 - Level, Erfahrung, Gold, Gilde, Zone, /played
 - Berufe mit Skill, gelernten Rezepten und deren Materialien (beim Öffnen des Berufsfensters)
 - Taschen- und Bankinhalt (Bank beim Öffnen der Bank)
-- Taschen-, Bank- und Schlüsselbundinhalt; anlegbare Gegenstände mit vollem Itemlink
+- Taschen-, Bank- und Schlüsselbundinhalt; anlegbare Gegenstände mit vollem Itemlink, Werten und Tooltip
 - Ausrüstung mit Itemlink, Verzauberung (ID + Text), Random-Suffix, Werten, Tooltip und Haltbarkeit
 - Talente aller drei Bäume (inkl. Talent-String im Wowhead-Format)
 - Charakterwerte als Snapshot pro Gestalt (Katze, Bär, Caster …) samt aktiver Buffs, nur außerhalb des Kampfes
 - Zauberbuch (Spell-IDs + Ränge), Fertigkeiten (Waffen, Reiten, Berufe)
 - Raid-Vorbereitung: Attunement-Quests (Liste `QUESTS` oben in der Lua-Datei), alle abgeschlossenen Quest-IDs, Raid-Lockouts
 - Ruf (mit Fraktions-ID), Währungen
+- Alteractal-Tracker: Frostwolf-/Sturmlanzen-Ruf beim Betreten und Verlassen, Dauer, Sieg/Niederlage je Match
 
 Alles landet in der SavedVariable `BtothedogSyncDB`, die WoW beim Ausloggen bzw. `/reload` nach
 `WTF\Account\<Konto>\SavedVariables\BtothedogSync.lua` schreibt.

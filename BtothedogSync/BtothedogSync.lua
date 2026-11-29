@@ -430,8 +430,8 @@ local function scanBags()
   bagTimer = nil
   me.bags, me.bagSlots, me.bagFree, me.bagGear = readContainers(0, LAST_BAG)
   me.bagsAt = now()
-  local items, total = readContainers(nil, nil, KEYRING)
-  if total > 0 then me.keyring, me.keyringSlots = items, total end
+  local items, total, _, kgear = readContainers(nil, nil, KEYRING)
+  if total > 0 then me.keyring, me.keyringSlots, me.keyringGear = items, total, kgear end
 end
 
 local bankOpen = false
@@ -748,15 +748,19 @@ local function scanSkills()
   -- Moderne Variante liefert eine Tabelle statt Einzelwerten
   local first = try(getLine, 1)
   if type(first) == "table" then
-    local out, header, seen = {}, nil, {}
+    local out, header, idx = {}, nil, {}
     for i = 1, (try(getNum) or 0) do
       local t = try(getLine, i)
       local name = t and (t.skillName or t.name)
       if t and t.isHeader then header = name
-      elseif name and not seen[name] then -- Berufe stehen in Forever zweimal in der Liste
-        seen[name] = true
-        out[#out + 1] = { name = name, category = header, rank = t.skillRank or t.rank,
+      elseif name then
+        -- Forever listet manche Linien doppelt (Berufe; "Feral Combat" als Talentbaum 1/1
+        -- und als Waffen-Skill 299/300) -> den Eintrag mit dem höheren Maximum behalten
+        local e = { name = name, category = header, rank = t.skillRank or t.rank,
           max = t.skillMaxRank or t.maxRank, mod = t.skillModifier or t.modifier, id = t.skillLineID }
+        local j = idx[name]
+        if not j then out[#out + 1] = e; idx[name] = #out
+        elseif (num(e.max) or 0) > (num(out[j].max) or 0) then out[j] = e end
       end
     end
     if #out > 0 then me.skills = out end
@@ -812,6 +816,103 @@ local function scanCurrencies()
     end
   end
   me.currencies = out
+end
+
+-------------------------------------------------------------------------------
+--  AV-Tracker: Frostwolf-/Sturmlanzen-Ruf beim Betreten und Verlassen des
+--  Alteractals, Dauer und Ergebnis. me.av = { matches = {...}, current = {...}, lastRep = {...} }
+--  Im Schlachtfeld kann der Ruf ein Secret Value sein -> dann gilt der letzte Wert von draußen.
+-------------------------------------------------------------------------------
+local AV_MAPS = { [30] = true, [2197] = true }       -- Alterac Valley, Korrak's Revenge
+local AV_FACTION = { Horde = 729, Alliance = 730 }   -- Frostwolf Clan, Stormpike Guard
+local function avFactionID() return AV_FACTION[UnitFactionGroup("player") or ""] or 729 end
+
+local function readRepAbs(fid)
+  local R = C_Reputation
+  if R and R.GetFactionDataByID then
+    local d = try(R.GetFactionDataByID, fid)
+    local cur = d and num(d.currentStanding)
+    if cur then return cur, num(d.reaction) end
+  end
+  if GetFactionInfoByID then
+    local _, _, standing, _, _, value = try(GetFactionInfoByID, fid)
+    if num(value) then return value, num(standing) end
+  end
+end
+
+local function inAV()
+  local name, instType, _, _, _, _, _, mapID = try(GetInstanceInfo)
+  if clean(instType) ~= "pvp" then return false end
+  mapID = num(mapID)
+  if mapID and AV_MAPS[mapID] then return true, mapID end
+  name = clean(name)
+  if type(name) == "string" and name:find("Alterac") then return true, mapID end
+  return false
+end
+
+local function avState()
+  me.av = me.av or {}
+  me.av.matches = me.av.matches or {}
+  return me.av
+end
+
+local function avRememberRep()
+  local fid = avFactionID()
+  local v, st = readRepAbs(fid)
+  if v then avState().lastRep = { factionID = fid, value = v, standing = st, at = now() } end
+end
+
+local function avWinner(w)
+  local cur = me.av and me.av.current
+  if not cur then return end
+  w = num(w)
+  if w == nil and GetBattlefieldWinner then w = num(try(GetBattlefieldWinner)) end
+  if w == nil and C_PvP and C_PvP.GetActiveMatchWinner then w = num(try(C_PvP.GetActiveMatchWinner)) end
+  if w == nil then return end
+  -- 0 = Horde, 1 = Allianz; eigenes Team aus dem Schlachtfeld (Söldner!), sonst Fraktion
+  local mine = GetBattlefieldArenaFaction and num(try(GetBattlefieldArenaFaction))
+  if mine == nil then mine = UnitFactionGroup("player") == "Alliance" and 1 or 0 end
+  cur.winner = w
+  cur.result = (w == mine) and "win" or ((w == 0 or w == 1) and "loss" or "draw")
+  local rt = GetBattlefieldInstanceRunTime and num(try(GetBattlefieldInstanceRunTime))
+  if rt and rt > 0 then cur.runTime = math.floor(rt / 1000) end
+end
+
+local function avFinish()
+  local av = avState()
+  local cur = av.current
+  av.current = nil
+  if not cur then return end
+  local after, st = readRepAbs(cur.factionID or avFactionID())
+  local m = { start = cur.start, stop = now(), mapID = cur.mapID, factionID = cur.factionID,
+    repBefore = cur.repBefore, standingBefore = cur.standingBefore, repAfter = after, standingAfter = st,
+    result = cur.result, winner = cur.winner, runTime = cur.runTime, matchDuration = cur.matchDuration }
+  if m.repBefore and m.repAfter then m.repGain = m.repAfter - m.repBefore end
+  m.duration = m.stop - m.start
+  -- im AV ausgeloggt und erst viel später wieder da -> Dauer unbrauchbar
+  if m.duration > 3 * 3600 then m.incomplete = true end
+  table.insert(av.matches, m)
+  while #av.matches > 300 do table.remove(av.matches, 1) end
+  if after then av.lastRep = { factionID = m.factionID, value = after, standing = st, at = now() } end
+end
+
+local function avCheck()
+  if not me then return end
+  local av = avState()
+  local isAV, mapID = inAV()
+  if isAV then
+    if not av.current then
+      local fid = avFactionID()
+      local before, st = readRepAbs(fid)
+      if not before and av.lastRep and av.lastRep.factionID == fid then before, st = av.lastRep.value, av.lastRep.standing end
+      av.current = { start = now(), mapID = mapID, factionID = fid, repBefore = before, standingBefore = st }
+    end
+    avWinner()
+  elseif av.current then
+    avFinish()
+  else
+    avRememberRep()
+  end
 end
 
 -------------------------------------------------------------------------------
@@ -909,7 +1010,20 @@ function handlers.BANKFRAME_CLOSED() scanBank(); bankOpen = false end
 function handlers.PLAYERBANKSLOTS_CHANGED() scanBank() end
 function handlers.PLAYER_EQUIPMENT_CHANGED() scanEquipment(); queueStats() end
 function handlers.UNIT_INVENTORY_CHANGED(unit) if unit == "player" then scanEquipment() end end -- Verzauberung/Wetzstein drauf
-function handlers.UPDATE_FACTION() scanReputation() end
+function handlers.UPDATE_FACTION()
+  scanReputation()
+  if not (me.av and me.av.current) and not IsInInstance() then avRememberRep() end
+end
+function handlers.PLAYER_ENTERING_WORLD() C_Timer.After(2, avCheck) end
+function handlers.ZONE_CHANGED_NEW_AREA() C_Timer.After(2, avCheck) end
+function handlers.UPDATE_BATTLEFIELD_STATUS() if me.av and me.av.current then avWinner() end end
+function handlers.UPDATE_BATTLEFIELD_SCORE() if me.av and me.av.current then avWinner() end end
+function handlers.PVP_MATCH_COMPLETE(w, dur)
+  if me.av and me.av.current then
+    avWinner(w)
+    if num(dur) then me.av.current.matchDuration = num(dur) end
+  end
+end
 function handlers.UPDATE_SHAPESHIFT_FORM() queueStats() end
 function handlers.UNIT_STATS(unit) if unit == "player" then queueStats() end end
 function handlers.UNIT_ATTACK_POWER(unit) if unit == "player" then queueStats() end end
@@ -964,6 +1078,8 @@ SlashCmdList.BTOTHEDOGSYNC = function(msg)
   table.sort(forms)
   out("  Werte-Snapshots: " .. (#forms > 0 and table.concat(forms, ", ") or "noch keine")
     .. ((me.stats or {}).cat and "" or " – einmal außerhalb des Kampfes in Katzenform gehen"))
+  local av = me.av or {}
+  out("  AV: " .. #(av.matches or {}) .. " Matches gespeichert" .. (av.current and " (läuft gerade)" or ""))
   out("  Gold: " .. (me.money and GetCoinText and GetCoinText(me.money) or tostring(me.money)))
   if db.lastError then out("  letzter Fehler: " .. db.lastError) end
   out("Speichern: /reload oder ausloggen.  /btd scan liest alles neu ein.")
