@@ -748,11 +748,14 @@ local function scanSkills()
   -- Moderne Variante liefert eine Tabelle statt Einzelwerten
   local first = try(getLine, 1)
   if type(first) == "table" then
-    local out = {}
+    local out, header, seen = {}, nil, {}
     for i = 1, (try(getNum) or 0) do
       local t = try(getLine, i)
-      if t and not t.isHeader then
-        out[#out + 1] = { name = t.skillName or t.name, category = t.category, rank = t.skillRank or t.rank,
+      local name = t and (t.skillName or t.name)
+      if t and t.isHeader then header = name
+      elseif name and not seen[name] then -- Berufe stehen in Forever zweimal in der Liste
+        seen[name] = true
+        out[#out + 1] = { name = name, category = header, rank = t.skillRank or t.rank,
           max = t.skillMaxRank or t.maxRank, mod = t.skillModifier or t.modifier, id = t.skillLineID }
       end
     end
