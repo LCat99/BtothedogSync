@@ -2,7 +2,7 @@
 ## Title: |cffc8a46aBtothedog|r Sync
 ## Notes: Speichert Charakterdaten (Berufe, Rezepte, Gold, Taschen, Bank, Ausrüstung, Ruf, /played, Talente, Werte pro Form, Zauberbuch, Attunements, Lockouts) für die private Charakter-Seite.
 ## Author: Btothedog
-## Version: 1.2.0
+## Version: 1.2.1
 ## SavedVariables: BtothedogSyncDB
 ## IconTexture: Interface\Icons\INV_Misc_Bag_10
 
