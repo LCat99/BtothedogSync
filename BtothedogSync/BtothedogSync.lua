@@ -140,7 +140,9 @@ local ENCH_PAT = ENCHANTED_TOOLTIP_LINE and ("^" .. ENCHANTED_TOOLTIP_LINE:gsub(
 local function findEnchantText(lines, itemId)
   if not lines then return nil end
   for _, l in ipairs(lines) do
-    if LT.ItemEnchantmentPermanent and l.type == LT.ItemEnchantmentPermanent then return l.text, "linetype" end
+    if LT.ItemEnchantmentPermanent and l.type == LT.ItemEnchantmentPermanent then
+      return (ENCH_PAT and l.text:match(ENCH_PAT)) or l.text, "linetype"
+    end
   end
   if ENCH_PAT then
     for _, l in ipairs(lines) do
@@ -472,7 +474,57 @@ end
 -------------------------------------------------------------------------------
 --  Talente + Wowhead-String (Ränge je Baum nach Reihe/Spalte, Nullen am Ende weg)
 -------------------------------------------------------------------------------
+-- Forever nutzt das moderne Talentsystem (C_ClassTalents / C_Traits) statt GetTalentInfo
+local function scanTraits()
+  local CT, TR = C_ClassTalents, C_Traits
+  if not (CT and TR and CT.GetActiveConfigID and TR.GetConfigInfo) then return false end
+  local configID = try(CT.GetActiveConfigID)
+  if not configID then return false end
+  local cfg = try(TR.GetConfigInfo, configID)
+  if not cfg or not cfg.treeIDs then return false end
+  local out = { system = "traits", configID = configID, configName = cfg.name, trees = {}, at = now() }
+  out.exportString = TR.GenerateImportString and try(TR.GenerateImportString, configID) or nil
+  if CT.GetLastSelectedSavedConfigID then
+    local spec = PlayerUtil and try(PlayerUtil.GetCurrentSpecID)
+    local id = spec and try(CT.GetLastSelectedSavedConfigID, spec)
+    local lc = id and try(TR.GetConfigInfo, id)
+    if lc then out.loadoutName = lc.name end
+  end
+  local spellName = (C_Spell and C_Spell.GetSpellName) or GetSpellInfo
+  for _, treeID in ipairs(cfg.treeIDs) do
+    local tree = { treeID = treeID, nodes = {} }
+    local cur = TR.GetTreeCurrencyInfo and try(TR.GetTreeCurrencyInfo, configID, treeID, false)
+    if type(cur) == "table" then
+      tree.currencies = {}
+      for _, c in ipairs(cur) do
+        tree.currencies[#tree.currencies + 1] = { id = c.traitCurrencyID, spent = c.spent, quantity = c.quantity, max = c.maxQuantity }
+      end
+    end
+    for _, nodeID in ipairs(try(TR.GetTreeNodes, treeID) or {}) do
+      local n = try(TR.GetNodeInfo, configID, nodeID)
+      if n and n.ID and n.ID ~= 0 and (n.isVisible ~= false) then
+        local node = { id = n.ID, x = n.posX, y = n.posY, rank = n.ranksPurchased or n.currentRank or 0,
+          activeRank = n.activeRank, maxRank = n.maxRanks, subTreeID = n.subTreeID, type = n.type }
+        local entryID = (n.activeEntry and n.activeEntry.entryID) or (n.entryIDs and n.entryIDs[1])
+        if n.entryIDs and #n.entryIDs > 1 then node.choices = #n.entryIDs end
+        local e = entryID and try(TR.GetEntryInfo, configID, entryID)
+        local def = e and e.definitionID and try(TR.GetDefinitionInfo, e.definitionID)
+        if def then
+          node.spellID = def.spellID or def.overriddenSpellID
+          node.name = def.overrideName or (node.spellID and try(spellName, node.spellID))
+          if type(node.name) == "table" then node.name = node.name.name end
+        end
+        tree.nodes[#tree.nodes + 1] = node
+      end
+    end
+    out.trees[#out.trees + 1] = tree
+  end
+  me.talents = out
+  return true
+end
+
 local function scanTalents()
+  if scanTraits() then return end
   if not GetNumTalentTabs then return end
   local tabs, strParts = {}, {}
   for t = 1, (GetNumTalentTabs() or 0) do
@@ -583,6 +635,17 @@ local function snapshotStats()
   s.weaponSkill = { base = num(mhBase), mod = num(mhMod) }
   s.buffs = readBuffs()
   me.stats = me.stats or {}
+  -- In Instanzen/Schlachtfeldern liefert Forever Werte als Secret Values -> unbrauchbar.
+  -- Dann den letzten guten Stand behalten und nur vermerken, dass übersprungen wurde.
+  if not (s.attackPower or s.stats.agi or s.crit) then
+    local inInst, instType = IsInInstance()
+    me.statsSkipped = { at = now(), form = form, reason = "secret", instance = inInst and instType or nil,
+      zone = GetRealZoneText and GetRealZoneText() or nil }
+    return
+  end
+  local inInst, instType = IsInInstance()
+  s.instance = inInst and instType or nil
+  s.zone = GetRealZoneText and GetRealZoneText() or nil
   me.stats[form] = s
 end
 
@@ -678,7 +741,25 @@ local function scanLockouts()
 end
 
 local function scanSkills()
-  if not GetNumSkillLines then return end
+  local SI = C_SkillInfo
+  local getNum = GetNumSkillLines or (SI and SI.GetNumSkillLines)
+  local getLine = GetSkillLineInfo or (SI and SI.GetSkillLineInfo)
+  if not (getNum and getLine) then return end
+  -- Moderne Variante liefert eine Tabelle statt Einzelwerten
+  local first = try(getLine, 1)
+  if type(first) == "table" then
+    local out = {}
+    for i = 1, (try(getNum) or 0) do
+      local t = try(getLine, i)
+      if t and not t.isHeader then
+        out[#out + 1] = { name = t.skillName or t.name, category = t.category, rank = t.skillRank or t.rank,
+          max = t.skillMaxRank or t.maxRank, mod = t.skillModifier or t.modifier, id = t.skillLineID }
+      end
+    end
+    if #out > 0 then me.skills = out end
+    return
+  end
+  local GetNumSkillLines, GetSkillLineInfo = getNum, getLine
   local out, header = {}, nil
   for i = 1, (GetNumSkillLines() or 0) do
     local name, isHeader, _, rank, temp, mod, maxRank = try(GetSkillLineInfo, i)
@@ -744,7 +825,18 @@ local function probeApi()
     end
   end
   table.sort(ns); table.sort(other)
-  db.apiProbe = { at = now(), namespaces = ns, globals = other }
+  -- Funktionsnamen der Namespaces, die für Forever-Systeme/Skills interessant sein könnten
+  local fns = {}
+  for _, name in ipairs({ "C_SkillInfo", "C_Seasons", "C_SeasonInfo", "C_ItemUpgrade", "C_PaperDollInfo", "C_LevelSquish",
+      "C_Secrets", "C_RaidLocks", "C_SpecializationInfo", "C_ClassTalents", "C_PerksProgram", "C_Reincarnation", "C_ZoneAbility" }) do
+    local t = _G[name]
+    if type(t) == "table" then
+      local l = {}
+      for k, v in pairs(t) do if type(v) == "function" then l[#l + 1] = k end end
+      table.sort(l); fns[name] = l
+    end
+  end
+  db.apiProbe = { at = now(), namespaces = ns, globals = other, functions = fns }
 end
 
 -------------------------------------------------------------------------------
