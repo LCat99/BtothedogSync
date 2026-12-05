@@ -7,7 +7,7 @@
 --  Nur lesen: keine Aktionen, keine geschützten Funktionen, keine Chat-Hooks.
 -------------------------------------------------------------------------------
 local ADDON = ...
-local VERSION = 3
+local VERSION = 5
 
 -------------------------------------------------------------------------------
 --  Quest-Liste für Raid-Vorbereitung (Attunements, Schlüssel).
@@ -315,6 +315,106 @@ local function scanProfessionList()
   end
 end
 
+-------------------------------------------------------------------------------
+--  Berufs-Cooldowns (Transmutationen, Mondstoff, Salzstreuer, ...)
+--  me.cooldowns[key] = { key, name, type, prof, readyAt, capturedAt }
+--  readyAt = Unix-Zeit, ab der es wieder geht (liegt sie in der Vergangenheit: ready).
+--  Die Website schickt zu readyAt eine Push-Nachricht – auch wenn man offline ist.
+-------------------------------------------------------------------------------
+local CD_ITEMS = { [15846] = { name = "Salt Shaker", prof = "Leatherworking" } }
+local CD_SPELLS = { [17187] = { name = "Transmute: Arcanite", prof = "Alchemy" },
+                    [18560] = { name = "Mooncloth", prof = "Tailoring" } }
+
+-- Restzeit in Sekunden aus (start, duration) relativ zu GetTime(); nil = unbrauchbar
+local function cdRemaining(start, duration)
+  start, duration = num(start), num(duration)
+  if not start or not duration then return nil end
+  if start == 0 or duration == 0 then return 0 end
+  if duration <= 1.5 then return nil end -- nur globale Abklingzeit, sagt nichts aus
+  local t = GetTime()
+  if start > t then start = start - 4294967.296 end -- Zählerüberlauf bei langen Cooldowns
+  return math.max(0, start + duration - t)
+end
+
+local function cdStore(key, ctype, name, prof, remaining)
+  if remaining == nil then return end
+  me.cooldowns = me.cooldowns or {}
+  local e, t = me.cooldowns[key], now()
+  if remaining > 0 then
+    e = e or {}
+    e.readyAt = t + math.floor(remaining + 0.5)
+  elseif not e then
+    e = { readyAt = t }                       -- zum ersten Mal gesehen, schon bereit
+  elseif (e.readyAt or 0) > t then
+    e.readyAt = t                             -- früher fertig als gedacht (z. B. Tagesreset)
+  end                                         -- sonst: alter readyAt bleibt, sonst gäbe es bei jedem Login neuen Alarm
+  e.key, e.type, e.capturedAt = key, ctype, t
+  e.name = name or e.name
+  e.prof = prof or e.prof
+  me.cooldowns[key] = e
+end
+
+local spellName = function(id)
+  local n = (C_Spell and C_Spell.GetSpellName and try(C_Spell.GetSpellName, id)) or (GetSpellInfo and try(GetSpellInfo, id))
+  return clean(n)
+end
+
+local function spellCooldown(id)
+  if C_Spell and C_Spell.GetSpellCooldown then
+    local c = try(C_Spell.GetSpellCooldown, id)
+    if type(c) == "table" then return cdRemaining(c.startTime, c.duration) end
+  end
+  if GetSpellCooldown then return cdRemaining(try(GetSpellCooldown, id)) end
+end
+
+local function knowsSpell(id)
+  if IsPlayerSpell and try(IsPlayerSpell, id) then return true end
+  if C_SpellBook and C_SpellBook.IsSpellKnown and try(C_SpellBook.IsSpellKnown, id) then return true end
+  return IsSpellKnown and try(IsSpellKnown, id) and true or false
+end
+
+-- Items + bekannte Zauber; geht ohne offenes Berufsfenster (Login, Logout, nach Benutzung)
+local function scanCooldowns()
+  local getCD = (C_Container and C_Container.GetItemCooldown) or GetItemCooldown
+  local count = (C_Item and C_Item.GetItemCount) or GetItemCount
+  for id, info in pairs(CD_ITEMS) do
+    local key = "item:" .. id
+    if (num(try(count, id)) or 0) > 0 or (me.cooldowns and me.cooldowns[key]) then
+      local name = try(getInfo, id)
+      cdStore(key, "item", clean(name) or info.name, info.prof, cdRemaining(try(getCD, id)))
+    end
+  end
+  local spells = {}
+  for id in pairs(CD_SPELLS) do if knowsSpell(id) then spells[id] = true end end
+  for key, e in pairs(me.cooldowns or {}) do
+    local id = tonumber(tostring(key):match("^spell:(%d+)$"))
+    if id then spells[id] = true end
+  end
+  for id in pairs(spells) do
+    local info = CD_SPELLS[id] or {}
+    cdStore("spell:" .. id, "recipe", spellName(id) or info.name, info.prof, spellCooldown(id))
+  end
+  me.cooldownsAt = now()
+end
+
+local cdTimer
+local function queueCooldowns()
+  if cdTimer then return end
+  cdTimer = C_Timer.NewTimer(1, function() cdTimer = nil; scanCooldowns() end)
+end
+
+-- Im offenen Berufsfenster: jedes gelernte Rezept mit laufender Abklingzeit merken
+local function recipeCooldown(T, rid)
+  if T.GetRecipeCooldown then
+    local cd, _, charges, maxCharges = try(T.GetRecipeCooldown, rid)
+    cd = num(cd)
+    if cd and cd > 0 then return cd end
+    if num(maxCharges) and maxCharges > 0 and num(charges) and charges < maxCharges then return nil end
+    return 0
+  end
+  return spellCooldown(rid) -- Rezept-ID = Zauber-ID
+end
+
 local recipeTimer
 local function scanRecipes()
   recipeTimer = nil
@@ -346,6 +446,11 @@ local function scanRecipes()
     local r = try(T.GetRecipeInfo, rid)
     if r and r.learned then
       learned[#learned + 1] = rid
+      local key = "spell:" .. rid
+      local cd = recipeCooldown(T, rid)
+      if (cd and cd > 0) or (cd == 0 and (CD_SPELLS[rid] or (me.cooldowns and me.cooldowns[key]))) then
+        cdStore(key, "recipe", clean(r.name), pname, cd)
+      end
       if not db.recipes[rid] then
         local rec = { n = r.name, ic = r.icon }
         local cat = r.categoryID and T.GetCategoryInfo and try(T.GetCategoryInfo, r.categoryID)
@@ -369,6 +474,7 @@ local function scanRecipes()
     end
   end
   p.recipes, p.scanned = learned, now()
+  me.cooldownsAt = now()
 end
 
 local function queueRecipes()
@@ -950,6 +1056,7 @@ local function finalize()
   scanBasics()
   readMoney("logout")
   extrapolatePlayed()
+  pcall(scanCooldowns)
   for id in pairs(pendingItems) do
     local name, _, quality = try(getInfo, id)
     if name then db.items[id] = { n = name, q = quality } end
@@ -958,7 +1065,7 @@ end
 
 local function scanAll()
   scanBasics(); readMoney("scan"); scanProfessionList(); scanEquipment(); scanBags(); scanReputation()
-  scanTalents(); scanSpells(); scanQuests(); scanLockouts(); scanSkills(); scanCurrencies(); snapshotStats()
+  scanTalents(); scanSpells(); scanQuests(); scanLockouts(); scanSkills(); scanCurrencies(); snapshotStats(); scanCooldowns()
 end
 
 -------------------------------------------------------------------------------
@@ -986,7 +1093,7 @@ function handlers.PLAYER_LOGIN()
   scanBasics(); readMoney("login"); scanProfessionList(); scanEquipment()
   C_Timer.After(3, function()
     readMoney("login+3s"); scanBags(); scanReputation(); scanEquipment() -- Itemdaten sind jetzt meist im Cache
-    scanTalents(); scanSpells(); scanQuests(); scanSkills(); scanCurrencies(); snapshotStats()
+    scanTalents(); scanSpells(); scanQuests(); scanSkills(); scanCurrencies(); snapshotStats(); scanCooldowns()
     if RequestRaidInfo then RequestRaidInfo() end
   end)
   C_Timer.After(10, function() readMoney("login+10s"); probeApi() end)
@@ -1005,6 +1112,9 @@ function handlers.BAG_UPDATE_DELAYED()
   if not bagTimer then bagTimer = C_Timer.NewTimer(1, scanBags) end
   if bankOpen then scanBank() end
 end
+function handlers.BAG_UPDATE_COOLDOWN() queueCooldowns() end
+function handlers.SPELL_UPDATE_COOLDOWN() queueCooldowns() end
+function handlers.TRADE_SKILL_UPDATE() queueRecipes() end
 function handlers.BANKFRAME_OPENED() bankOpen = true; C_Timer.After(0.3, scanBank) end
 function handlers.BANKFRAME_CLOSED() scanBank(); bankOpen = false end
 function handlers.PLAYERBANKSLOTS_CHANGED() scanBank() end
@@ -1081,6 +1191,10 @@ SlashCmdList.BTOTHEDOGSYNC = function(msg)
   local av = me.av or {}
   out("  AV: " .. #(av.matches or {}) .. " Matches gespeichert" .. (av.current and " (läuft gerade)" or ""))
   out("  Gold: " .. (me.money and GetCoinText and GetCoinText(me.money) or tostring(me.money)))
+  for _, e in pairs(me.cooldowns or {}) do
+    local left = (e.readyAt or 0) - now()
+    out(("  CD %s: %s"):format(e.name or e.key, left > 0 and SecondsToTime and SecondsToTime(left) or (left > 0 and (math.floor(left / 60) .. " Min") or "ready")))
+  end
   if db.lastError then out("  letzter Fehler: " .. db.lastError) end
   out("Speichern: /reload oder ausloggen.  /btd scan liest alles neu ein.")
 end

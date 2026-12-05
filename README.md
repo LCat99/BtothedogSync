@@ -14,6 +14,7 @@ Kleines World-of-Warcraft-Addon (WoW Forever, Interface 16001), das Charakterdat
 - Raid-Vorbereitung: Attunement-Quests (Liste `QUESTS` oben in der Lua-Datei), alle abgeschlossenen Quest-IDs, Raid-Lockouts
 - Ruf (mit Fraktions-ID), Währungen
 - Alteractal-Tracker: Frostwolf-/Sturmlanzen-Ruf beim Betreten und Verlassen, Dauer, Sieg/Niederlage je Match
+- Berufs-Cooldowns (Transmutationen, Mondstoff, Salzstreuer …): wann sie wieder bereit sind, als Unix-Zeit
 
 Alles landet in der SavedVariable `BtothedogSyncDB`, die WoW beim Ausloggen bzw. `/reload` nach
 `WTF\Account\<Konto>\SavedVariables\BtothedogSync.lua` schreibt.
